@@ -39,9 +39,11 @@ type resolveDialer struct {
 	initErr       error
 	queryOptions  adapter.DNSQueryOptions
 	fallbackDelay time.Duration
+	concurrent    TCPConcurrentPolicy
 }
 
 func NewResolveDialer(ctx context.Context, dialer N.Dialer, parallel bool, server string, queryOptions adapter.DNSQueryOptions, fallbackDelay time.Duration) ResolveDialer {
+	concurrent := NewTCPConcurrentPolicy(ctx, nil)
 	if parallelDialer, isParallel := dialer.(ParallelNetworkDialer); isParallel {
 		return &resolveParallelNetworkDialer{
 			resolveDialer{
@@ -52,6 +54,7 @@ func NewResolveDialer(ctx context.Context, dialer N.Dialer, parallel bool, serve
 				server:        server,
 				queryOptions:  queryOptions,
 				fallbackDelay: fallbackDelay,
+				concurrent:    concurrent,
 			},
 			parallelDialer,
 		}
@@ -64,6 +67,7 @@ func NewResolveDialer(ctx context.Context, dialer N.Dialer, parallel bool, serve
 		server:        server,
 		queryOptions:  queryOptions,
 		fallbackDelay: fallbackDelay,
+		concurrent:    concurrent,
 	}
 }
 
@@ -102,8 +106,11 @@ func (d *resolveDialer) DialContext(ctx context.Context, network string, destina
 	if err != nil {
 		return nil, err
 	}
+	if detour, isDetour := d.dialer.(*DetourDialer); isDetour {
+		return dialDetourConcurrent(ctx, d.concurrent, detour, d.parallel, network, destination, addresses, d.queryOptions.Strategy == C.DomainStrategyPreferIPv6, d.fallbackDelay)
+	}
 	if d.parallel {
-		return N.DialParallel(ctx, d.dialer, network, destination, addresses, addresses[0].Is6(), d.fallbackDelay)
+		return DialConcurrent(ctx, d.concurrent, d.dialer, network, destination, addresses, d.queryOptions.Strategy == C.DomainStrategyPreferIPv6, d.fallbackDelay)
 	} else {
 		return N.DialSerial(ctx, d.dialer, network, destination, addresses)
 	}
@@ -171,8 +178,11 @@ func (d *resolveParallelNetworkDialer) DialParallelNetwork(ctx context.Context, 
 	if fallbackDelay == 0 {
 		fallbackDelay = d.fallbackDelay
 	}
-	if d.parallel || len(destinationAddresses) <= 1 {
+	if len(destinationAddresses) <= 1 {
 		return d.dialer.DialParallelNetwork(ctx, network, destination, destinationAddresses, strategy, interfaceType, fallbackInterfaceType, fallbackDelay)
+	}
+	if d.parallel {
+		return DialConcurrentNetwork(ctx, d.concurrent, d.dialer, network, destination, destinationAddresses, d.queryOptions.Strategy == C.DomainStrategyPreferIPv6, strategy, interfaceType, fallbackInterfaceType, fallbackDelay)
 	}
 	var errors []error
 	for _, address := range destinationAddresses {
